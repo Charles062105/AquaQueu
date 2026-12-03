@@ -1,50 +1,54 @@
-# Development Roadmap
+# Development Roadmap and Current Status
 
-## Completed
+This page summarizes the implemented phases and current verification boundary.
+Detailed phase-time results and caveats remain in each linked report; historical
+reports are not rewritten to imply that their earlier verification was
+repeated later.
 
-- **Phase 1:** Flutter foundation, shared theme and widgets, named-route navigation, and welcome screen.
-- **Phase 2:** Customer UI with illustrative products and prices, in-memory cart and sample orders, checkout flow, and profile screens.
-- **Phase 3:** Firebase Authentication, customer profile reads and permitted updates, Firestore product reads, deployed Firestore Rules, and emulator-verified authorization tests.
-- **Phase 4:** Provider-backed in-memory cart, transaction-based Firestore order creation and customer history/details, deployed order rules/index, and passing local emulator rule tests. Live-account manual ordering remains unverified pending a disposable test account.
-- **Phase 5:** Role-gated admin dashboard, product editing (no deletion or image uploads), order search/filter/details, payment confirmation, immutable admin action audit records, and expanded Firestore rules.
-- **Phase 6:** Admin-only order lifecycle transitions, append-only server-timestamped status history and audit records, customer live order tracking, and transition-rule emulator coverage. Live account walkthrough remains pending test credentials.
-- **Phase 7:** Optional delivery location pins using OpenStreetMap, foreground-only current-location selection, order detail maps, and Firestore GeoPoint validation. Live API 34 mock-location walkthrough remains to be verified.
-- **Emulator testing:** Local Auth and Firestore integration setup, deterministic admin/customer/product fixtures, and registration/order/status/authorization integration tests are documented in [emulator-testing.md](./emulator-testing.md).
+## Phase status
 
-## Phase 3 — Authentication and catalog foundation
+- **Phase 1 — Foundation:** Flutter app foundation, Material theme, shared
+  widgets, and named navigation. See [phase-1-report.md](./phase-1-report.md).
+- **Phase 2 — Customer interface:** Customer-facing catalog, cart, checkout,
+  order, and profile experience. See the Phase 2 records in `docs/`.
+- **Phase 3 — Firebase authentication:** Email/password authentication,
+  customer profiles, product reads, and role-aware access. See
+  [phase-3-report.md](./phase-3-report.md) and
+  [phase-3-readiness-report.md](./phase-3-readiness-report.md).
+- **Phase 4 — Customer ordering:** Provider-backed in-memory cart,
+  transaction-based Firestore order creation, and customer order history and
+  details. See [phase-4-report.md](./phase-4-report.md).
+- **Phase 5 — Administrator and QR foundation:** Admin dashboard, product and
+  order management, payment confirmation, audit records, and QR support. See
+  [phase-5-report.md](./phase-5-report.md).
+- **Phase 6 — Order processing:** Admin-only lifecycle transitions, append-only
+  status history, customer status tracking, and QR verification controls. See
+  [phase-6-report.md](./phase-6-report.md).
+- **Phase 7 — Quality assurance and location:** QA coverage and optional
+  OpenStreetMap delivery pins with foreground location selection. See
+  [phase-7-report.md](./phase-7-report.md).
+- **Phase 8 — Handover and release preparation:** Current documentation,
+  release configuration audit, and regression results are recorded in
+  [phase-8-report.md](./phase-8-report.md) when complete.
 
-- Completed: Firebase configured for Android package `com.aquaqueue.app` in project `aquaqueue-af8d3`.
-- Completed: email/password authentication and Provider-based auth state; login and registration use Firebase Authentication.
-- Completed: customer profile documents use a server timestamp; Firestore Rules enforce customer-only self-registration.
-- Completed: read and edit the signed-in customer’s permitted profile fields.
-- Completed: read products from Firestore; a Firebase Console seed procedure is documented for sample products.
-- Completed: deployed and emulator-tested Firestore Security Rules. Keep order persistence on mock services until Phase 4.
+## Deployment boundary
 
-## Phase 4 — Customer order persistence (implemented)
+Prior phase reports may describe deployment assumptions or phase-time status.
+For current release preparation, use the explicit boundary documented in
+[security.md](./security.md): checked-in rules/indexes and emulator results do
+not verify production Firebase configuration. No Firebase rules/configuration
+deployment is part of Phase 8.
 
-- Implement authenticated Firestore order creation and customer-scoped order reads.
-- Validate order totals, status, product snapshots, and ownership in Security Rules.
-- Emulator tests pass; rules and the order-history index are deployed.
-- Complete a live-account API 34 walkthrough with a disposable test account before release.
+## Current known work before distribution
 
-## Phase 5 — Administrator dashboard (implemented)
+- Replace the debug signing configuration with owner-controlled production
+  signing, then verify the signed artifact.
+- Have the Firebase owner verify production rules, indexes, Authentication,
+  and administrator provisioning.
+- Conduct controlled physical-device tests for camera and location permission
+  flows and confirm live map/network behavior.
+- Review operational/store requirements and perform an approved release
+  review.
 
-- Dashboard sales count only orders both Paid and Delivered; metrics use server-side Firestore aggregation queries.
-- Admins can confirm Pending orders and mark Unpaid orders as Paid; all other status transitions remain prohibited until Phase 6.
-- Admin product edits disable availability rather than deleting records, preserving purchase-time order snapshots.
-- Order review and product mutations create immutable `adminActions` records in atomic writes.
-
-## Phase 6 — Order lifecycle and tracking (implemented)
-
-- The Dart transition model and Firestore Rules enforce the same allowed transition table; only admins may update status.
-- Every transition writes the order status, append-only `statusHistory` entry, and `adminActions` record in one transaction using server timestamps.
-- The customer order detail subscribes to status and history changes; pickup and delivery show different progress steps. GPS, live maps, notifications, online payments, Cloud Functions, and Storage remain excluded.
-- Rules emulator tests cover every allowed transition and required blocked cases. Manual API 34 testing needs disposable admin and customer accounts.
-
-## Phase 7 — Delivery location pins (implemented)
-
-- Delivery checkout retains the required text address and optionally attaches a pin selected on the map or using foreground current location after user explanation/permission.
-- OSM tiles include application user-agent and visible attribution; no API key, background location, GPS rider tracking, or live map is used.
-- Firestore stores the pin as an optional GeoPoint on delivery orders only; rules validate coordinate bounds and prevent later changes.
-- `flutter_map` renders OSM tiles, `latlong2` provides map coordinate types, `geolocator` accesses the device's current position, and `url_launcher` opens the map attribution and administrator's coordinate in an external maps app.
-- Manual API 34 permission/location testing requires a responsive emulator and a disposable test account.
+These items are release preparation requirements, not a start of a subsequent
+development phase.

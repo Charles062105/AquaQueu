@@ -1,10 +1,14 @@
 import 'package:cloud_firestore/cloud_firestore.dart' hide Order;
 
-import '../core/constants/app_constants.dart';
-import '../models/delivery_location.dart';
-import '../models/order.dart';
-import '../models/order_item.dart';
-import '../models/product.dart';
+import 'package:aquaqueu/shared.dart';
+import 'package:aquaqueu/models/order_qr_reference.dart';
+import 'package:aquaqueu/models/delivery_location.dart';
+import 'package:aquaqueu/models/order.dart';
+import 'package:aquaqueu/models/order_item.dart';
+import 'package:aquaqueu/models/order_payment_claim.dart';
+import 'package:aquaqueu/models/product.dart';
+import 'package:aquaqueu/models/delivery_slot.dart';
+
 import 'order_service.dart';
 
 class FirestoreOrderService implements OrderService {
@@ -15,6 +19,14 @@ class FirestoreOrderService implements OrderService {
 
   CollectionReference<Map<String, dynamic>> get _orders =>
       _firestore.collection('orders');
+  CollectionReference<Map<String, dynamic>> get _qrReferences =>
+      _firestore.collection('orderQrReferences');
+  CollectionReference<Map<String, dynamic>> get _deliverySlots =>
+      _firestore.collection('deliverySlots');
+  CollectionReference<Map<String, dynamic>> get _deliveryReservations =>
+      _firestore.collection('deliverySlotReservations');
+  CollectionReference<Map<String, dynamic>> get _notifications =>
+      _firestore.collection('notifications');
 
   @override
   String generateOrderId() {
@@ -34,21 +46,42 @@ class FirestoreOrderService implements OrderService {
     required Map<String, int> quantities,
     required Map<String, int> displayedPrices,
     required bool isDelivery,
+    String? paymentMethod,
+    required String? recipientName,
+    required String? contactNumber,
     required String? deliveryAddress,
-    required DateTime? preferredDate,
-    required String? preferredTime,
+    required String? deliverySlotId,
     DeliveryLocation? deliveryLocation,
   }) async {
+    final selectedPaymentMethod =
+        paymentMethod ?? (isDelivery ? 'Cash on Delivery' : 'Cash on Pickup');
+    if (selectedPaymentMethod != 'InstaPay QR' &&
+        selectedPaymentMethod !=
+            (isDelivery ? 'Cash on Delivery' : 'Cash on Pickup')) {
+      throw const OrderValidationFailure('Select a valid payment method.');
+    }
     _validateRequest(
       quantities: quantities,
       isDelivery: isDelivery,
+      recipientName: recipientName,
+      contactNumber: contactNumber,
       deliveryAddress: deliveryAddress,
-      preferredDate: preferredDate,
-      preferredTime: preferredTime,
+      deliverySlotId: deliverySlotId,
       deliveryLocation: deliveryLocation,
     );
 
     final orderReference = _orders.doc(orderId);
+    final slotReference = isDelivery
+        ? _deliverySlots.doc(deliverySlotId)
+        : null;
+    final reservationReference = isDelivery
+        ? _deliveryReservations.doc(orderId)
+        : null;
+    final reservationHistoryReference = isDelivery
+        ? reservationReference!.collection('history').doc('reserved')
+        : null;
+    final qrReference = OrderQrReference.generateToken();
+    final qrReferenceDocument = _qrReferences.doc(qrReference);
     try {
       return await _firestore.runTransaction((transaction) async {
         final existing = await transaction.get(orderReference);
@@ -59,10 +92,13 @@ class FirestoreOrderService implements OrderService {
             customerId: customerId,
             orderId: orderId,
             quantities: quantities,
+            displayedPrices: displayedPrices,
             isDelivery: isDelivery,
+            paymentMethod: selectedPaymentMethod,
+            recipientName: recipientName,
+            contactNumber: contactNumber,
             deliveryAddress: deliveryAddress,
-            preferredDate: preferredDate,
-            preferredTime: preferredTime,
+            deliverySlotId: deliverySlotId,
             deliveryLocation: deliveryLocation,
           )) {
             return orderFromData(existing.id, data);
@@ -71,6 +107,35 @@ class FirestoreOrderService implements OrderService {
             'This order attempt already exists with different details. '
             'Please review your cart and try again.',
           );
+        }
+
+        Map<String, dynamic>? slotData;
+        if (slotReference != null) {
+          final slotSnapshot = await transaction.get(slotReference);
+          if (!slotSnapshot.exists) {
+            throw const OrderValidationFailure(
+              'That delivery slot is no longer available. Choose another slot.',
+            );
+          }
+          slotData = slotSnapshot.data()!;
+          final slotCount = slotData['bookedCount'];
+          final capacity = slotData['capacity'];
+          final startsAt = slotData['startsAt'];
+          if (slotData['isOpen'] != true ||
+              slotCount is! int ||
+              capacity is! int ||
+              slotCount >= capacity ||
+              startsAt is! Timestamp ||
+              !startsAt.toDate().isAfter(DateTime.now())) {
+            throw const OrderValidationFailure(
+              'That delivery slot is no longer available. Choose another slot.',
+            );
+          }
+          if (slotData['date'] is! String || slotData['time'] is! String) {
+            throw const OrderValidationFailure(
+              'That delivery slot has invalid schedule information.',
+            );
+          }
         }
 
         final productSnapshots =
@@ -147,27 +212,30 @@ class FirestoreOrderService implements OrderService {
 
         final deliveryFee = isDelivery ? AppConstants.deliveryFee : 0;
         final totalAmount = subtotal + deliveryFee;
-        final paymentMethod = isDelivery
-            ? 'Cash on Delivery'
-            : 'Cash on Pickup';
         final preferredDateString = isDelivery
-            ? _dateString(preferredDate!)
+            ? slotData!['date'] as String
             : null;
+        final preferredTime = isDelivery ? slotData!['time'] as String : null;
         final orderNumber = orderId;
         final orderData = <String, dynamic>{
           'orderNumber': orderNumber,
           'customerId': customerId,
           'items': items,
           'deliveryType': isDelivery ? 'delivery' : 'pickup',
+          'recipientName': isDelivery ? recipientName!.trim() : null,
+          'contactNumber': isDelivery ? contactNumber!.trim() : null,
           'deliveryAddress': isDelivery ? deliveryAddress!.trim() : null,
           'preferredDate': preferredDateString,
           'preferredTime': isDelivery ? preferredTime : null,
+          if (isDelivery) 'deliverySlotId': deliverySlotId,
           'subtotal': subtotal,
           'deliveryFee': deliveryFee,
           'totalAmount': totalAmount,
-          'paymentMethod': paymentMethod,
+          'paymentMethod': selectedPaymentMethod,
           'paymentStatus': 'Unpaid',
+          'paidAmount': 0,
           'orderStatus': 'Pending',
+          'qrReference': qrReference,
           'createdAt': FieldValue.serverTimestamp(),
           if (isDelivery && deliveryLocation != null)
             'deliveryLocation': GeoPoint(
@@ -176,6 +244,40 @@ class FirestoreOrderService implements OrderService {
             ),
         };
         transaction.set(orderReference, orderData);
+        transaction.set(_notifications.doc('order-$orderId-confirmed'), {
+          'userId': customerId,
+          'orderId': orderId,
+          'title': 'Order received',
+          'message': 'Your AquaQueue order $orderId has been received.',
+          'type': 'order_confirmation',
+          'read': false,
+          'createdAt': FieldValue.serverTimestamp(),
+        });
+        transaction.set(qrReferenceDocument, {
+          'orderId': orderId,
+          'customerId': customerId,
+          'createdAt': FieldValue.serverTimestamp(),
+        });
+        if (slotReference != null) {
+          transaction.update(slotReference, {
+            'bookedCount': FieldValue.increment(1),
+            'lastReservationId': orderId,
+          });
+          transaction.set(reservationReference!, {
+            'orderId': orderId,
+            'customerId': customerId,
+            'slotId': deliverySlotId,
+            'status': 'Reserved',
+            'reservedAt': FieldValue.serverTimestamp(),
+          });
+          transaction.set(reservationHistoryReference!, {
+            'event': 'reserved',
+            'orderId': orderId,
+            'slotId': deliverySlotId,
+            'actorId': customerId,
+            'createdAt': FieldValue.serverTimestamp(),
+          });
+        }
 
         return Order(
           id: orderNumber,
@@ -183,21 +285,28 @@ class FirestoreOrderService implements OrderService {
           items: List.unmodifiable(orderItems),
           status: OrderStatus.pending,
           isDelivery: isDelivery,
-          paymentMethod: paymentMethod,
+          paymentMethod: selectedPaymentMethod,
           paymentStatus: 'Unpaid',
           subtotal: subtotal,
           deliveryFee: deliveryFee,
           total: totalAmount,
+          paidAmount: 0,
           address: isDelivery ? deliveryAddress!.trim() : null,
+          recipientName: isDelivery ? recipientName!.trim() : null,
+          contactNumber: isDelivery ? contactNumber!.trim() : null,
           deliveryDate: preferredDateString,
           deliveryTime: isDelivery ? preferredTime : null,
           deliveryLocation: isDelivery ? deliveryLocation : null,
+          deliverySlotId: deliverySlotId,
+          qrReference: qrReference,
         );
       });
     } on OrderServiceFailure {
       rethrow;
     } on FirebaseException catch (error) {
       if (error.code == 'permission-denied') {
+        final slotConflict = await _deliverySlotConflict(deliverySlotId);
+        if (slotConflict != null) throw slotConflict;
         final catalogConflict = await _catalogConflict(
           quantities: quantities,
           displayedPrices: displayedPrices,
@@ -206,6 +315,34 @@ class FirestoreOrderService implements OrderService {
       }
       throw OrderServiceFailure(_friendlyFirestoreMessage(error.code));
     }
+  }
+
+  @override
+  Stream<List<DeliverySlot>> watchAvailableDeliverySlots(String date) {
+    return _deliverySlots
+        .where('date', isEqualTo: date)
+        .snapshots()
+        .map((snapshot) {
+          final now = DateTime.now();
+          final slots = <DeliverySlot>[];
+          for (final document in snapshot.docs) {
+            final slot = _deliverySlotFromData(document.id, document.data());
+            final startsAt = document.data()['startsAt'];
+            if (slot.hasCapacity &&
+                startsAt is Timestamp &&
+                startsAt.toDate().isAfter(now)) {
+              slots.add(slot);
+            }
+          }
+          slots.sort((first, second) => first.time.compareTo(second.time));
+          return List<DeliverySlot>.unmodifiable(slots);
+        })
+        .handleError((Object error) {
+          if (error is FirebaseException) {
+            throw OrderServiceFailure(_friendlyFirestoreMessage(error.code));
+          }
+          throw error;
+        });
   }
 
   @override
@@ -290,6 +427,12 @@ class FirestoreOrderService implements OrderService {
                 status: status,
                 changedBy: changedBy,
                 changedAt: changedAt is Timestamp ? changedAt.toDate() : null,
+                previousStatus: data['previousStatus'] == null
+                    ? null
+                    : _statusFromValue(data['previousStatus']),
+                actionDescription: data['actionDescription'] is String
+                    ? data['actionDescription'] as String
+                    : null,
               );
             }),
           ),
@@ -302,12 +445,61 @@ class FirestoreOrderService implements OrderService {
         });
   }
 
+  @override
+  Stream<List<OrderPaymentClaim>> watchPaymentClaims(String orderId) {
+    return _orders
+        .doc(orderId)
+        .collection('paymentClaims')
+        .orderBy('createdAt', descending: true)
+        .snapshots()
+        .map(
+          (snapshot) => List<OrderPaymentClaim>.unmodifiable(
+            snapshot.docs.map(
+              (document) => _paymentClaimFromData(document.id, document.data()),
+            ),
+          ),
+        )
+        .handleError((Object error) {
+          if (error is FirebaseException) {
+            throw OrderServiceFailure(_friendlyFirestoreMessage(error.code));
+          }
+          throw error;
+        });
+  }
+
+  @override
+  Future<void> submitPaymentClaim({
+    required String orderId,
+    required String customerId,
+    required int amount,
+    required String transferReference,
+  }) async {
+    final reference = transferReference.trim();
+    if (amount <= 0 || reference.isEmpty || reference.length > 120) {
+      throw const OrderValidationFailure(
+        'Enter a valid payment amount and transfer reference.',
+      );
+    }
+    try {
+      await _orders.doc(orderId).collection('paymentClaims').add({
+        'customerId': customerId,
+        'amount': amount,
+        'transferReference': reference,
+        'status': 'Pending',
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+    } on FirebaseException catch (error) {
+      throw OrderServiceFailure(_friendlyFirestoreMessage(error.code));
+    }
+  }
+
   static void _validateRequest({
     required Map<String, int> quantities,
     required bool isDelivery,
+    required String? recipientName,
+    required String? contactNumber,
     required String? deliveryAddress,
-    required DateTime? preferredDate,
-    required String? preferredTime,
+    required String? deliverySlotId,
     required DeliveryLocation? deliveryLocation,
   }) {
     if (quantities.isEmpty) {
@@ -326,18 +518,27 @@ class FirestoreOrderService implements OrderService {
       );
     }
     if (isDelivery) {
+      if (recipientName == null || recipientName.trim().isEmpty) {
+        throw const OrderValidationFailure('Enter the recipient name.');
+      }
+      if (contactNumber == null || contactNumber.trim().isEmpty) {
+        throw const OrderValidationFailure('Enter a contact number.');
+      }
+      if (!RegExp(r'^(09[0-9]{9}|\+639[0-9]{9}|639[0-9]{9})$')
+          .hasMatch(contactNumber.trim())) {
+        throw const OrderValidationFailure(
+          'Enter a valid Philippine contact number.',
+        );
+      }
       if (deliveryAddress == null || deliveryAddress.trim().isEmpty) {
         throw const OrderValidationFailure(
           'Enter a complete delivery address.',
         );
       }
-      if (preferredDate == null || _isBeforeToday(preferredDate)) {
+      if (deliverySlotId == null || deliverySlotId.trim().isEmpty) {
         throw const OrderValidationFailure(
-          'Choose a delivery date that is not in the past.',
+          'Choose an available delivery slot.',
         );
-      }
-      if (preferredTime == null || preferredTime.trim().isEmpty) {
-        throw const OrderValidationFailure('Choose a preferred delivery time.');
       }
       if (deliveryLocation != null && !deliveryLocation.isValid) {
         throw const OrderValidationFailure(
@@ -348,16 +549,11 @@ class FirestoreOrderService implements OrderService {
       throw const OrderValidationFailure(
         'Pickup orders cannot include a delivery location.',
       );
+    } else if (recipientName != null || contactNumber != null) {
+      throw const OrderValidationFailure(
+        'Pickup orders cannot include delivery information.',
+      );
     }
-  }
-
-  static bool _isBeforeToday(DateTime date) {
-    final now = DateTime.now();
-    return DateTime(
-      date.year,
-      date.month,
-      date.day,
-    ).isBefore(DateTime(now.year, now.month, now.day));
   }
 
   Future<OrderValidationFailure?> _catalogConflict({
@@ -394,46 +590,39 @@ class FirestoreOrderService implements OrderService {
     return null;
   }
 
-  static String _dateString(DateTime date) =>
-      '${date.year.toString().padLeft(4, '0')}-'
-      '${date.month.toString().padLeft(2, '0')}-'
-      '${date.day.toString().padLeft(2, '0')}';
-
   static bool _matchesRequest({
     required Map<String, dynamic> data,
     required String customerId,
     required String orderId,
     required Map<String, int> quantities,
+    required Map<String, int> displayedPrices,
     required bool isDelivery,
+    required String paymentMethod,
+    required String? recipientName,
+    required String? contactNumber,
     required String? deliveryAddress,
-    required DateTime? preferredDate,
-    required String? preferredTime,
+    required String? deliverySlotId,
     required DeliveryLocation? deliveryLocation,
   }) {
     final items = data['items'];
     if (data['customerId'] != customerId ||
         data['orderNumber'] != orderId ||
         data['deliveryType'] != (isDelivery ? 'delivery' : 'pickup') ||
+        data['recipientName'] != (isDelivery ? recipientName?.trim() : null) ||
+        data['contactNumber'] != (isDelivery ? contactNumber?.trim() : null) ||
         data['deliveryAddress'] !=
             (isDelivery ? deliveryAddress?.trim() : null) ||
-        data['preferredDate'] !=
-            (isDelivery && preferredDate != null
-                ? _dateString(preferredDate)
-                : null) ||
-        data['preferredTime'] != (isDelivery ? preferredTime : null) ||
-        !_matchesLocation(
-          data,
-          isDelivery ? deliveryLocation : null,
-        ) ||
-        data['paymentMethod'] !=
-            (isDelivery ? 'Cash on Delivery' : 'Cash on Pickup') ||
+        data['deliverySlotId'] != (isDelivery ? deliverySlotId : null) ||
+        !_matchesLocation(data, isDelivery ? deliveryLocation : null) ||
+        data['paymentMethod'] != paymentMethod ||
         items is! List ||
         items.length != quantities.length) {
       return false;
     }
     for (final item in items) {
       if (item is! Map<String, dynamic> ||
-          quantities[item['productId']] != item['quantity']) {
+          quantities[item['productId']] != item['quantity'] ||
+          displayedPrices[item['productId']] != item['unitPrice']) {
         return false;
       }
     }
@@ -495,7 +684,10 @@ class FirestoreOrderService implements OrderService {
     final totalAmount = data['totalAmount'];
     final paymentMethod = data['paymentMethod'];
     final paymentStatus = data['paymentStatus'];
+    final storedPaidAmount = data['paidAmount'];
     final orderStatus = data['orderStatus'];
+    final refundStatus = orderRefundStatusFromValue(data['refundStatus']);
+    final refundAmount = data['refundAmount'];
     if (orderNumber is! String ||
         deliveryType is! String ||
         subtotal is! num ||
@@ -503,11 +695,40 @@ class FirestoreOrderService implements OrderService {
         totalAmount is! num ||
         paymentMethod is! String ||
         paymentStatus is! String ||
+        (storedPaidAmount != null && storedPaidAmount is! int) ||
         orderStatus is! String) {
       throw const FormatException('This order has invalid stored data.');
     }
+    if ((refundStatus == null && refundAmount != null) ||
+        (refundStatus != null &&
+            (refundAmount is! int ||
+                refundAmount <= 0 ||
+                refundAmount != totalAmount))) {
+      throw const FormatException('This order has invalid refund data.');
+    }
+    final paidAmount = storedPaidAmount is int
+        ? storedPaidAmount
+        : (paymentStatus == 'Paid' ? totalAmount.toInt() : 0);
+    if (paidAmount < 0 ||
+        paidAmount > totalAmount ||
+        (paymentStatus == 'Unpaid' && paidAmount != 0) ||
+        (paymentStatus == 'Partially Paid' &&
+            (paidAmount == 0 || paidAmount >= totalAmount)) ||
+        (paymentStatus == 'Paid' && paidAmount != totalAmount)) {
+      throw const FormatException('This order has invalid payment data.');
+    }
     final status = _statusFromValue(orderStatus);
     final isDelivery = deliveryType == 'delivery';
+    final deliverySlotId = data['deliverySlotId'];
+    final recipientName = data['recipientName'];
+    final contactNumber = data['contactNumber'];
+    if ((deliverySlotId != null && deliverySlotId is! String) ||
+        (recipientName != null && recipientName is! String) ||
+        (contactNumber != null && contactNumber is! String)) {
+      throw const FormatException(
+        'This order has invalid delivery information.',
+      );
+    }
     return Order(
       id: orderNumber,
       date: createdAt.toDate(),
@@ -519,10 +740,59 @@ class FirestoreOrderService implements OrderService {
       subtotal: subtotal.toInt(),
       deliveryFee: deliveryFee.toInt(),
       total: totalAmount.toInt(),
+      paidAmount: paidAmount,
       address: data['deliveryAddress'] as String?,
+      recipientName: recipientName as String?,
+      contactNumber: contactNumber as String?,
       deliveryDate: data['preferredDate'] as String?,
       deliveryTime: data['preferredTime'] as String?,
       deliveryLocation: _locationFromData(data['deliveryLocation']),
+      deliverySlotId: deliverySlotId as String?,
+      qrReference: data['qrReference'] is String
+          ? data['qrReference'] as String
+          : null,
+      paidAt: data['paidAt'] is Timestamp
+          ? (data['paidAt'] as Timestamp).toDate()
+          : null,
+      refundStatus: refundStatus,
+      refundAmount: refundAmount is int ? refundAmount : null,
+    );
+  }
+
+  static OrderPaymentClaim _paymentClaimFromData(
+    String id,
+    Map<String, dynamic> data,
+  ) {
+    final customerId = data['customerId'];
+    final amount = data['amount'];
+    final transferReference = data['transferReference'];
+    final status = data['status'];
+    final createdAt = data['createdAt'];
+    final reviewedAt = data['reviewedAt'];
+    final reviewedBy = data['reviewedBy'];
+    final reviewNote = data['reviewNote'];
+    if (customerId is! String ||
+        amount is! int ||
+        amount <= 0 ||
+        transferReference is! String ||
+        status is! String ||
+        !['Pending', 'Confirmed', 'Rejected'].contains(status) ||
+        (createdAt != null && createdAt is! Timestamp) ||
+        (reviewedAt != null && reviewedAt is! Timestamp) ||
+        (reviewedBy != null && reviewedBy is! String) ||
+        (reviewNote != null && reviewNote is! String)) {
+      throw const FormatException('This payment record has invalid data.');
+    }
+    return OrderPaymentClaim(
+      id: id,
+      customerId: customerId,
+      amount: amount,
+      transferReference: transferReference,
+      status: status,
+      createdAt: createdAt is Timestamp ? createdAt.toDate() : null,
+      reviewedAt: reviewedAt is Timestamp ? reviewedAt.toDate() : null,
+      reviewedBy: reviewedBy as String?,
+      reviewNote: reviewNote as String?,
     );
   }
 
@@ -543,6 +813,60 @@ class FirestoreOrderService implements OrderService {
       );
     }
     return location;
+  }
+
+  Future<OrderValidationFailure?> _deliverySlotConflict(String? slotId) async {
+    if (slotId == null) return null;
+    try {
+      final snapshot = await _deliverySlots.doc(slotId).get();
+      if (!snapshot.exists) {
+        return const OrderValidationFailure(
+          'That delivery slot is no longer available. Choose another slot.',
+        );
+      }
+      final data = snapshot.data()!;
+      final startsAt = data['startsAt'];
+      if (data['isOpen'] != true ||
+          data['bookedCount'] is! int ||
+          data['capacity'] is! int ||
+          (data['bookedCount'] as int) >= (data['capacity'] as int) ||
+          startsAt is! Timestamp ||
+          !startsAt.toDate().isAfter(DateTime.now())) {
+        return const OrderValidationFailure(
+          'That delivery slot is no longer available. Choose another slot.',
+        );
+      }
+    } on FirebaseException {
+      return null;
+    }
+    return null;
+  }
+
+  static DeliverySlot _deliverySlotFromData(
+    String id,
+    Map<String, dynamic> data,
+  ) {
+    final date = data['date'];
+    final time = data['time'];
+    final capacity = data['capacity'];
+    final bookedCount = data['bookedCount'];
+    final isOpen = data['isOpen'];
+    if (date is! String ||
+        time is! String ||
+        capacity is! int ||
+        bookedCount is! int ||
+        isOpen is! bool ||
+        data['startsAt'] is! Timestamp) {
+      throw const FormatException('A delivery slot has invalid stored data.');
+    }
+    return DeliverySlot(
+      id: id,
+      date: date,
+      time: time,
+      capacity: capacity,
+      bookedCount: bookedCount,
+      isOpen: isOpen,
+    );
   }
 
   static OrderStatus _statusFromValue(Object? value) => switch (value) {

@@ -1,4 +1,4 @@
-import '../../models/product.dart';
+import 'package:aquaqueu/models/product.dart';
 
 abstract final class MockProducts {
   // Illustrative sample products and prices only; no live inventory is used.
@@ -38,20 +38,4 @@ abstract final class MockProducts {
     (product) => product.id == id,
     orElse: () => throw ArgumentError.value(id, 'id', 'Unknown product'),
   );
-}
-
-class MockProductsService {
-  MockProductsService({
-    this.delay = const Duration(milliseconds: 300),
-    this.load,
-  });
-
-  final Duration delay;
-  final Future<List<Product>> Function()? load;
-
-  Future<List<Product>> loadProducts() async {
-    await Future<void>.delayed(delay);
-    final products = await (load?.call() ?? Future.value(MockProducts.all));
-    return List<Product>.unmodifiable(products);
-  }
 }

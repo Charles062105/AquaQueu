@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:geolocator/geolocator.dart';
 
-import '../models/delivery_location.dart';
+import 'package:aquaqueu/models/delivery_location.dart';
 
 enum LocationAccessIssue { denied, permanentlyDenied, servicesDisabled }
 
@@ -22,9 +22,7 @@ class GeolocatorDeviceLocationService implements DeviceLocationService {
   @override
   Future<DeliveryLocation> getCurrentLocation() async {
     if (!await Geolocator.isLocationServiceEnabled()) {
-      throw const LocationAccessFailure(
-        LocationAccessIssue.servicesDisabled,
-      );
+      throw const LocationAccessFailure(LocationAccessIssue.servicesDisabled);
     }
 
     var permission = await Geolocator.checkPermission();
@@ -32,9 +30,7 @@ class GeolocatorDeviceLocationService implements DeviceLocationService {
       permission = await Geolocator.requestPermission();
     }
     if (permission == LocationPermission.deniedForever) {
-      throw const LocationAccessFailure(
-        LocationAccessIssue.permanentlyDenied,
-      );
+      throw const LocationAccessFailure(LocationAccessIssue.permanentlyDenied);
     }
     if (permission == LocationPermission.denied) {
       throw const LocationAccessFailure(LocationAccessIssue.denied);
@@ -54,9 +50,7 @@ class GeolocatorDeviceLocationService implements DeviceLocationService {
     } on TimeoutException {
       rethrow;
     } on LocationServiceDisabledException {
-      throw const LocationAccessFailure(
-        LocationAccessIssue.servicesDisabled,
-      );
+      throw const LocationAccessFailure(LocationAccessIssue.servicesDisabled);
     } on PermissionDeniedException {
       throw const LocationAccessFailure(LocationAccessIssue.denied);
     }

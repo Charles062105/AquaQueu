@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:aquaqueu/features/admin/models/admin_dashboard_stats.dart';
+import 'package:aquaqueu/admin/admin_dashboard_stats.dart';
 import 'package:aquaqueu/models/order.dart';
 
 Order _order({
@@ -8,6 +8,8 @@ Order _order({
   required OrderStatus status,
   required String paymentStatus,
   required int total,
+  OrderRefundStatus? refundStatus,
+  int? refundAmount,
 }) {
   return Order(
     id: id,
@@ -20,6 +22,8 @@ Order _order({
     subtotal: total,
     deliveryFee: 0,
     total: total,
+    refundStatus: refundStatus,
+    refundAmount: refundAmount,
   );
 }
 
@@ -62,12 +66,29 @@ void main() {
         paymentStatus: 'Paid',
         total: 400,
       ),
+      _order(
+        id: 'cancelled-refund-pending',
+        status: OrderStatus.cancelled,
+        paymentStatus: 'Paid',
+        total: 500,
+        refundStatus: OrderRefundStatus.initiated,
+        refundAmount: 500,
+      ),
+      _order(
+        id: 'cancelled-refunded',
+        status: OrderStatus.cancelled,
+        paymentStatus: 'Paid',
+        total: 600,
+        refundStatus: OrderRefundStatus.returned,
+        refundAmount: 600,
+      ),
     ]);
 
-    expect(stats.totalOrders, 6);
+    expect(stats.totalOrders, 8);
     expect(stats.pendingOrders, 1);
     expect(stats.confirmedOrders, 1);
     expect(stats.completedOrders, 2);
     expect(stats.totalRecordedSales, 100);
+    expect(stats.totalRefundedCash, 600);
   });
 }

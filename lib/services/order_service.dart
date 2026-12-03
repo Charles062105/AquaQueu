@@ -1,5 +1,7 @@
-import '../models/order.dart';
-import '../models/delivery_location.dart';
+import 'package:aquaqueu/models/order.dart';
+import 'package:aquaqueu/models/delivery_location.dart';
+import 'package:aquaqueu/models/delivery_slot.dart';
+import 'package:aquaqueu/models/order_payment_claim.dart';
 
 abstract interface class OrderService {
   String generateOrderId();
@@ -10,11 +12,15 @@ abstract interface class OrderService {
     required Map<String, int> quantities,
     required Map<String, int> displayedPrices,
     required bool isDelivery,
+    String? paymentMethod,
+    required String? recipientName,
+    required String? contactNumber,
     required String? deliveryAddress,
-    required DateTime? preferredDate,
-    required String? preferredTime,
+    required String? deliverySlotId,
     DeliveryLocation? deliveryLocation,
   });
+
+  Stream<List<DeliverySlot>> watchAvailableDeliverySlots(String date);
 
   Stream<List<Order>> watchMyOrders(String customerId);
 
@@ -23,6 +29,15 @@ abstract interface class OrderService {
   Stream<Order> watchOrder(String orderId);
 
   Stream<List<OrderStatusHistoryEntry>> watchStatusHistory(String orderId);
+
+  Stream<List<OrderPaymentClaim>> watchPaymentClaims(String orderId);
+
+  Future<void> submitPaymentClaim({
+    required String orderId,
+    required String customerId,
+    required int amount,
+    required String transferReference,
+  });
 }
 
 class OrderServiceFailure implements Exception {

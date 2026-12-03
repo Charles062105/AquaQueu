@@ -2,20 +2,23 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:aquaqueu/app/theme/app_colors.dart';
-import 'package:aquaqueu/app/routes.dart';
-import 'package:aquaqueu/features/admin/presentation/admin_shell.dart';
-import 'package:aquaqueu/features/admin/presentation/screens/admin_dashboard_screen.dart';
-import 'package:aquaqueu/features/admin/models/admin_order.dart';
-import 'package:aquaqueu/features/customer/presentation/customer_shell.dart';
-import 'package:aquaqueu/features/orders/presentation/screens/order_details_screen.dart';
+import 'package:aquaqueu/shared.dart';
+import 'package:aquaqueu/app.dart';
+import 'package:aquaqueu/admin/admin_shell.dart';
+import 'package:aquaqueu/admin/admin_dashboard_screen.dart';
+import 'package:aquaqueu/admin/admin_order.dart';
+import 'package:aquaqueu/admin/admin_dashboard_stats.dart';
+import 'package:aquaqueu/customer/customer_shell.dart';
+import 'package:aquaqueu/customer/order_details_screen.dart';
 import 'package:aquaqueu/models/order.dart';
-import 'package:aquaqueu/features/customer/presentation/screens/product_catalog_screen.dart';
-import 'package:aquaqueu/features/products/presentation/product_provider.dart';
+import 'package:aquaqueu/customer/product_catalog_screen.dart';
+import 'package:aquaqueu/customer/product_provider.dart';
 import 'package:aquaqueu/models/product.dart';
 import 'package:aquaqueu/services/mock/mock_products.dart';
 import 'package:aquaqueu/services/admin_service.dart';
 import 'package:aquaqueu/services/product_service.dart';
+import 'package:aquaqueu/services/user_service.dart';
+import 'package:aquaqueu/auth/auth_provider.dart';
 
 import 'test_dependencies.dart';
 
@@ -38,12 +41,16 @@ Future<void> _openHome(
   WidgetTester tester, {
   FakeOrderService? orderService,
   FakeAdminService? adminService,
+  FakeProductService? productService,
+  FakeUserService? userService,
   bool loginAsAdmin = false,
 }) async {
   await tester.pumpWidget(
     createTestApp(
       orderService: orderService,
       adminService: adminService,
+      productService: productService,
+      fakeUserService: userService,
       loginAsAdmin: loginAsAdmin,
     ),
   );
@@ -51,6 +58,41 @@ Future<void> _openHome(
   await tester.enterText(find.byType(TextFormField).at(0), 'alex@example.com');
   await tester.enterText(find.byType(TextFormField).at(1), 'password123');
   await tester.tap(find.text('Log In'));
+  await tester.pumpAndSettle();
+}
+
+Future<void> _enterCheckoutField(
+  WidgetTester tester,
+  String fieldKey,
+  String value,
+) async {
+  final field = find.byKey(ValueKey(fieldKey));
+  await _scrollToCheckoutField(tester, fieldKey);
+  await tester.enterText(
+    find.descendant(of: field, matching: find.byType(TextFormField)),
+    value,
+  );
+  tester.binding.focusManager.primaryFocus?.unfocus();
+  await tester.pumpAndSettle();
+}
+
+Future<void> _scrollToCheckoutField(
+  WidgetTester tester,
+  String fieldKey, {
+  bool scrollUp = false,
+}) async {
+  final field = find.byKey(ValueKey(fieldKey));
+  final list = find.byType(ListView).last;
+  for (var attempt = 0; attempt < 8; attempt++) {
+    if (field.evaluate().isNotEmpty) {
+      await tester.ensureVisible(field);
+      await tester.pumpAndSettle();
+      return;
+    }
+    await tester.drag(list, Offset(0, scrollUp ? 300 : -300));
+    await tester.pumpAndSettle();
+  }
+  await tester.ensureVisible(field);
   await tester.pumpAndSettle();
 }
 
@@ -74,8 +116,13 @@ Future<void> _openCheckout(
 }
 
 Future<void> _scrollCurrentPageDown(WidgetTester tester) async {
+  final orderButton = find.text('Place Order');
   for (var attempt = 0; attempt < 4; attempt++) {
-    if (find.text('Place Order').evaluate().isNotEmpty) return;
+    if (orderButton.evaluate().isNotEmpty) {
+      await tester.ensureVisible(orderButton);
+      await tester.pumpAndSettle();
+      return;
+    }
     await tester.drag(find.byType(ListView).last, const Offset(0, -700));
     await tester.pumpAndSettle();
   }
@@ -92,6 +139,204 @@ void main() {
     expect(find.byType(CustomerShell), findsNothing);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('delivery checkout rejects an invalid Philippine number', (
+    WidgetTester tester,
+  ) async {
+    final service = FakeOrderService();
+    await _openCheckout(tester, orderService: service);
+    await _enterCheckoutField(tester, 'recipient-name', 'Test Recipient');
+    await _enterCheckoutField(tester, 'contact-number', '12345');
+    await _enterCheckoutField(tester, 'delivery-address', '24 Delivery Street');
+    await _scrollCurrentPageDown(tester);
+    await tester.ensureVisible(find.text('Place Order'));
+    await tester.tap(find.text('Place Order'));
+    await tester.pumpAndSettle();
+    await _scrollToCheckoutField(tester, 'contact-number', scrollUp: true);
+
+    expect(
+      find.text('Enter a valid Philippine contact number.'),
+      findsOneWidget,
+    );
+    expect(service.createOrderCalls, 0);
+    expect(find.text('Cart (1)'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('admin access is removed when the profile role is revoked', (
+    WidgetTester tester,
+  ) async {
+    final userService = FakeUserService();
+    await _openHome(tester, userService: userService, loginAsAdmin: true);
+    expect(find.byType(AdminShell), findsOneWidget);
+
+    userService.updateRole('test-user', 'customer');
+    await tester.pumpAndSettle();
+
+    expect(find.byType(AdminShell), findsNothing);
+    expect(find.byType(CustomerShell), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('administrators can create and edit delivery slots', (
+    WidgetTester tester,
+  ) async {
+    final service = FakeAdminService();
+    await _openHome(tester, adminService: service, loginAsAdmin: true);
+    await tester.tap(find.text('Delivery slots').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Add delivery slot'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Create slot'));
+    await tester.pumpAndSettle();
+
+    expect(service.deliverySlots, hasLength(1));
+    expect(find.text('0 of 10 places booked'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Edit delivery slot'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '12');
+    await tester.tap(find.text('Accept new bookings'));
+    await tester.tap(find.text('Save changes'));
+    await tester.pumpAndSettle();
+
+    expect(service.deliverySlots.single.capacity, 12);
+    expect(service.deliverySlots.single.isOpen, isFalse);
+    expect(find.text('0 of 12 places booked · Closed'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'admin dashboard shows customer and product counts without orders',
+    (WidgetTester tester) async {
+      final service = FakeAdminService()
+        ..dashboardStats = const AdminDashboardStats(
+          registeredCustomers: 12,
+          totalProducts: 9,
+          availableProducts: 6,
+          unavailableProducts: 3,
+          totalOrders: 0,
+          pendingOrders: 0,
+          confirmedOrders: 0,
+          completedOrders: 0,
+          totalRecordedSales: 0,
+        );
+      await _openHome(tester, loginAsAdmin: true, adminService: service);
+
+      expect(find.text('Registered customers'), findsOneWidget);
+      expect(find.text('12'), findsOneWidget);
+      expect(find.text('Total products'), findsOneWidget);
+      expect(find.text('9'), findsOneWidget);
+      expect(find.text('Available products'), findsOneWidget);
+      expect(find.text('6'), findsOneWidget);
+      expect(find.text('Unavailable products'), findsOneWidget);
+      expect(find.text('3'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('No orders to summarize yet'),
+        250,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('No orders to summarize yet'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('admin product search and availability filter work', (
+    WidgetTester tester,
+  ) async {
+    await _openHome(tester, loginAsAdmin: true);
+    await tester.tap(find.text('Products').last);
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.byKey(const ValueKey('admin-product-search')),
+      '5-Gallon',
+    );
+    expect(find.text('5-Gallon Purified Water'), findsOneWidget);
+    expect(find.text('5-Gallon Mineral Water'), findsOneWidget);
+    expect(find.text('1-Gallon Purified Water'), findsNothing);
+
+    await tester.enterText(
+      find.byKey(const ValueKey('admin-product-search')),
+      '',
+    );
+    await tester.tap(find.widgetWithText(ChoiceChip, 'Unavailable'));
+    await tester.pumpAndSettle();
+    expect(find.text('1-Gallon Mineral Water'), findsOneWidget);
+    expect(find.text('5-Gallon Purified Water'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'admin can add and edit products and confirm availability changes',
+    (WidgetTester tester) async {
+      final service = FakeAdminService();
+      await _openHome(tester, loginAsAdmin: true, adminService: service);
+      await tester.tap(find.text('Products').last);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Add product'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Save product'));
+      await tester.pumpAndSettle();
+      expect(find.text('Enter a product name.'), findsOneWidget);
+      expect(find.text('Enter a price greater than zero.'), findsOneWidget);
+
+      await tester.enterText(
+        find.byKey(const ValueKey('admin-product-name')),
+        'Test water',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('admin-product-price')),
+        '45',
+      );
+      await tester.tap(find.text('Save product'));
+      await tester.pumpAndSettle();
+      expect(service.recordedActions, contains('product_created:test-user'));
+
+      final productCard = find.ancestor(
+        of: find.text('5-Gallon Purified Water'),
+        matching: find.byType(Card),
+      );
+      await tester.tap(
+        find.descendant(of: productCard, matching: find.text('Edit')),
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('admin-product-price')),
+        '70',
+      );
+      await tester.tap(find.text('Save product'));
+      await tester.pumpAndSettle();
+      expect(
+        service.recordedActions,
+        contains('product_edited:test-user:purified-5-gallon'),
+      );
+
+      await tester.tap(
+        find.descendant(of: productCard, matching: find.text('Disable')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Disable product?'), findsOneWidget);
+      await tester.tap(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text('Disable'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        service.recordedActions
+            .where(
+              (action) =>
+                  action == 'product_edited:test-user:purified-5-gallon',
+            )
+            .length,
+        2,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('customer direct navigation to admin is safely gated', (
     WidgetTester tester,
@@ -120,8 +365,12 @@ void main() {
     await tester.tap(find.text('Log In'));
     await tester.pumpAndSettle();
 
-    expect(find.byType(CustomerShell), findsOneWidget);
+    expect(find.byType(CustomerShell), findsNothing);
     expect(find.byType(AdminShell), findsNothing);
+    expect(
+      find.text('Your account profile has an invalid role. Contact support.'),
+      findsOneWidget,
+    );
     expect(tester.takeException(), isNull);
   });
 
@@ -143,6 +392,8 @@ void main() {
           deliveryFee: 30,
           total: 130,
           address: '12 Sample Street',
+          recipientName: 'Jamie Recipient',
+          contactNumber: '09171234567',
           deliveryDate: '2026-11-07',
           deliveryTime: '10:00 AM',
         ),
@@ -161,6 +412,8 @@ void main() {
     expect(find.text('Jamie Customer'), findsNWidgets(2));
     expect(find.text('jamie@example.com'), findsOneWidget);
     expect(find.text('555-0101'), findsOneWidget);
+    expect(find.text('Jamie Recipient'), findsOneWidget);
+    expect(find.text('09171234567'), findsOneWidget);
     expect(find.text('12 Sample Street'), findsOneWidget);
     await tester.drag(find.byType(ListView).last, const Offset(0, -700));
     await tester.pumpAndSettle();
@@ -251,7 +504,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Current status: Preparing'), findsOneWidget);
+    expect(find.text('Your order is being prepared.'), findsOneWidget);
     expect(find.text('Out for Delivery'), findsNothing);
 
     service.setOrderForTest(
@@ -278,8 +531,65 @@ void main() {
     ]);
     await tester.pumpAndSettle();
 
-    expect(find.text('Current status: Delivered'), findsOneWidget);
+    expect(find.text('Your order has been delivered.'), findsOneWidget);
     expect(find.textContaining('10:30'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('customer sees delivery status and recipient details', (
+    WidgetTester tester,
+  ) async {
+    final service = FakeOrderService();
+    final order = Order(
+      id: 'AQ-DELIVERY-DETAILS',
+      date: DateTime(2026, 11, 16, 9),
+      items: const [],
+      status: OrderStatus.outForDelivery,
+      isDelivery: true,
+      paymentMethod: 'Cash on Delivery',
+      paymentStatus: 'Unpaid',
+      subtotal: 100,
+      deliveryFee: 30,
+      total: 130,
+      recipientName: 'Test Recipient',
+      contactNumber: '09171234567',
+      address: '24 Sample Street',
+      deliveryDate: '2026-11-16',
+      deliveryTime: '10:00',
+    );
+    service.setOrderForTest(order);
+    service.setStatusHistoryForTest(order.id, const [
+      OrderStatusHistoryEntry(
+        status: OrderStatus.outForDelivery,
+        changedBy: 'admin-1',
+        changedAt: null,
+        previousStatus: OrderStatus.preparing,
+        actionDescription:
+            'Order status changed from Preparing to Out for Delivery',
+      ),
+    ]);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: OrderDetailsScreen(order: order, orderService: service),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('On Delivery'), findsWidgets);
+    expect(find.text('Out for Delivery'), findsNothing);
+    expect(find.text('Your order is currently on delivery.'), findsOneWidget);
+    expect(find.text('AQ-DELIVERY-DETAILS'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('Test Recipient'),
+      250,
+      scrollable: find.byType(Scrollable).last,
+    );
+    expect(find.text('Test Recipient'), findsOneWidget);
+    expect(find.text('09171234567'), findsOneWidget);
+    expect(find.text('24 Sample Street'), findsOneWidget);
+    expect(find.text('2026-11-16'), findsOneWidget);
+    expect(find.text('10:00'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -313,6 +623,67 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('The email or password is incorrect.'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('cancelled Google sign-in keeps the login screen open', (
+    WidgetTester tester,
+  ) async {
+    final userService = FakeUserService();
+    final authService = FakeAuthService(userService)
+      ..googleSignInCancelled = true;
+    await tester.pumpWidget(
+      createTestApp(fakeAuthService: authService, fakeUserService: userService),
+    );
+    await tester.pumpAndSettle();
+
+    final googleButton = find.text('Continue with Google');
+    await tester.ensureVisible(googleButton);
+    await tester.tap(googleButton);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Welcome back'), findsOneWidget);
+    expect(authService.currentUser, isNull);
+    expect(find.textContaining('Google sign-in failed'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('password reset sends a request for the entered email', (
+    WidgetTester tester,
+  ) async {
+    await tester.pumpWidget(createTestApp());
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byType(TextFormField).first,
+      'alex@example.com',
+    );
+    await tester.tap(find.text('Forgot password?'));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.text(
+        'If an account exists for this address, a reset email has been sent.',
+      ),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('password reset failures are shown to the user', (
+    WidgetTester tester,
+  ) async {
+    await tester.pumpWidget(
+      createTestApp(passwordResetFailureMessage: 'Reset service unavailable.'),
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byType(TextFormField).first,
+      'alex@example.com',
+    );
+    await tester.tap(find.text('Forgot password?'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Reset service unavailable.'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -385,6 +756,78 @@ void main() {
     expect(find.text('Jordan Lee'), findsOneWidget);
     expect(find.text('jordan@example.com'), findsOneWidget);
     expect(find.text('12 Sample Road'), findsOneWidget);
+  });
+
+  testWidgets('partial registration can recover a missing profile', (
+    WidgetTester tester,
+  ) async {
+    await tester.pumpWidget(
+      createTestApp(registrationProfileFailure: 'Profile service unavailable.'),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Create account'));
+    await tester.pumpAndSettle();
+
+    final fields = find.byType(TextFormField);
+    await tester.enterText(fields.at(0), 'Jordan Lee');
+    await tester.enterText(fields.at(1), 'jordan@example.com');
+    await tester.enterText(fields.at(2), '09171234567');
+    await tester.enterText(fields.at(3), '12 Sample Road');
+    await tester.enterText(fields.at(4), 'password123');
+    await tester.enterText(fields.at(5), 'password123');
+    await tester.ensureVisible(find.text('Complete Registration'));
+    await tester.tap(find.text('Complete Registration'));
+    await tester.pumpAndSettle();
+    expect(find.text('Complete your customer profile'), findsOneWidget);
+
+    await tester.tap(find.text('Complete your customer profile'));
+    await tester.pumpAndSettle();
+    final recoveryFields = find.byType(TextFormField);
+    await tester.enterText(recoveryFields.at(0), 'Jordan Lee');
+    await tester.enterText(recoveryFields.at(1), '09171234567');
+    await tester.enterText(recoveryFields.at(2), '12 Sample Road');
+    await tester.tap(find.text('Save customer profile'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Good day, Jordan 👋'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('profile updates cannot alter the trusted account role', (
+    WidgetTester tester,
+  ) async {
+    await _openHome(tester);
+    final auth = tester
+        .element(find.byType(CustomerShell))
+        .read<AuthProvider>();
+    final profile = auth.profile!;
+
+    await expectLater(
+      auth.updateProfile(profile.copyWith(role: 'admin')),
+      throwsA(isA<UserServiceFailure>()),
+    );
+    expect(auth.profile!.role, 'customer');
+  });
+
+  testWidgets('logout clears the authenticated customer session', (
+    WidgetTester tester,
+  ) async {
+    await _openHome(tester);
+    await tester.tap(find.text('Profile').last);
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('Log Out'),
+      300,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.tap(find.text('Log Out'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Log Out').last);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Log In'), findsOneWidget);
+    expect(find.byType(CustomerShell), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('product search and category chips filter local products', (
@@ -466,7 +909,14 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('No products available'), findsOneWidget);
-    expect(find.text('Please check back soon.'), findsOneWidget);
+    expect(
+      find.textContaining('Ask an administrator to add products'),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining('seed the Firebase emulator for demo data'),
+      findsOneWidget,
+    );
   });
 
   testWidgets('product details quantity updates subtotal and checkout cart', (
@@ -498,13 +948,15 @@ void main() {
     await _scrollCurrentPageDown(tester);
     expect(find.text('Delivery fee'), findsOneWidget);
     expect(find.text('₱30'), findsOneWidget);
+    expect(find.text('₱180'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
   testWidgets('pickup checkout creates an order with zero delivery fee', (
     WidgetTester tester,
   ) async {
-    await _openHome(tester);
+    final service = FakeOrderService();
+    await _openHome(tester, orderService: service);
     await tester.tap(find.text('Products').last);
     await tester.pumpAndSettle();
     await tester.tap(find.text('5-Gallon Mineral Water').first);
@@ -519,7 +971,9 @@ void main() {
 
     await tester.tap(find.text('Pick Up'));
     await tester.pumpAndSettle();
-    expect(find.text('Complete delivery address'), findsNothing);
+    expect(find.text('Recipient Name *'), findsNothing);
+    expect(find.text('Contact Number *'), findsNothing);
+    expect(find.text('Delivery Address *'), findsNothing);
     await _scrollCurrentPageDown(tester);
     expect(find.text('₱0'), findsOneWidget);
 
@@ -528,6 +982,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Order placed'), findsOneWidget);
     expect(find.textContaining('was submitted'), findsOneWidget);
+    expect(service.orders.single.deliveryFee, 0);
+    expect(service.orders.single.deliveryLocation, isNull);
+    expect(service.orders.single.recipientName, isNull);
+    expect(service.orders.single.contactNumber, isNull);
+    expect(service.orders.single.paymentMethod, 'InstaPay QR');
     await tester.tap(find.text('View orders'));
     await tester.pumpAndSettle();
     expect(find.text('AQ-TEST-0001'), findsOneWidget);
@@ -536,7 +995,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('delivery checkout requires a preferred date and time', (
+  testWidgets('delivery checkout requires an available delivery slot', (
     WidgetTester tester,
   ) async {
     await _openHome(tester);
@@ -554,30 +1013,88 @@ void main() {
     await tester.tap(find.text('Continue to Checkout'));
     await tester.pumpAndSettle();
 
+    await _enterCheckoutField(tester, 'recipient-name', 'Test Recipient');
+    await _enterCheckoutField(tester, 'contact-number', '09171234567');
+    await _enterCheckoutField(tester, 'delivery-address', '24 Delivery Street');
     await _scrollCurrentPageDown(tester);
     await tester.tap(find.text('Place Order'));
     await tester.pumpAndSettle();
-    expect(find.text('Select a delivery date and time.'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('Select an available delivery slot.'),
+      250,
+      scrollable: find.byType(Scrollable).last,
+    );
+    expect(find.text('Select an available delivery slot.'), findsOneWidget);
     expect(find.text('₱30'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('delivery checkout requires a non-empty address', (
+  testWidgets('delivery checkout requires all delivery information', (
     WidgetTester tester,
   ) async {
     final service = FakeOrderService();
     await _openCheckout(tester, orderService: service);
-    await tester.enterText(find.byType(TextFormField).last, '');
-    tester.binding.focusManager.primaryFocus?.unfocus();
-    await tester.pumpAndSettle();
+    await _enterCheckoutField(tester, 'delivery-address', '');
     await _scrollCurrentPageDown(tester);
     await tester.ensureVisible(find.text('Place Order'));
     await tester.tap(find.text('Place Order'));
     await tester.pumpAndSettle();
 
-    expect(find.text('This field is required.'), findsOneWidget);
+    await _scrollToCheckoutField(tester, 'recipient-name', scrollUp: true);
+    expect(find.text('This field is required.'), findsWidgets);
+    await _scrollToCheckoutField(tester, 'contact-number', scrollUp: true);
+    expect(find.text('This field is required.'), findsWidgets);
+    await _scrollToCheckoutField(tester, 'delivery-address', scrollUp: true);
+    expect(find.text('This field is required.'), findsWidgets);
     expect(service.createOrderCalls, 0);
     expect(find.text('Cart (1)'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('delivery checkout submits the required fulfillment details', (
+    WidgetTester tester,
+  ) async {
+    final service = FakeOrderService();
+    await _openCheckout(tester, orderService: service);
+    await _enterCheckoutField(tester, 'recipient-name', 'Test Recipient');
+    await _enterCheckoutField(tester, 'contact-number', '09171234567');
+    await _enterCheckoutField(tester, 'delivery-address', '24 Delivery Street');
+
+    await tester.drag(find.byType(ListView).last, const Offset(0, -220));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Choose preferred date'));
+    await tester.pumpAndSettle();
+    expect(find.byType(DatePickerDialog), findsOneWidget);
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+
+    await tester.drag(find.byType(ListView).last, const Offset(0, -220));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('delivery-slot-selector')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('10:00').last);
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.text('Cash on Delivery'));
+    await tester.tap(find.text('Cash on Delivery'));
+    await tester.pumpAndSettle();
+    await _scrollCurrentPageDown(tester);
+    await tester.tap(find.text('Place Order'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Order placed'), findsOneWidget);
+    expect(service.orders, hasLength(1));
+    final order = service.orders.single;
+    expect(order.isDelivery, isTrue);
+    expect(order.address, '24 Delivery Street');
+    expect(order.recipientName, 'Test Recipient');
+    expect(order.contactNumber, '09171234567');
+    expect(order.deliveryDate, isNotNull);
+    expect(order.deliveryTime, '10:00');
+    expect(order.deliveryFee, 30);
+    expect(order.paymentMethod, 'Cash on Delivery');
+    expect(order.total, order.subtotal + 30);
+    expect(find.text('Your cart is empty.'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -598,6 +1115,61 @@ void main() {
     expect(service.orders, hasLength(1));
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('failed order write reports an error and preserves the cart', (
+    WidgetTester tester,
+  ) async {
+    final service = FakeOrderService()
+      ..failureMessage = 'The order service is unavailable.';
+    await _openCheckout(tester, orderService: service);
+    await tester.tap(find.text('Pick Up'));
+    await tester.pumpAndSettle();
+    await _scrollCurrentPageDown(tester);
+    await tester.tap(find.text('Place Order'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('The order service is unavailable.'), findsOneWidget);
+    expect(find.text('Cart (1)'), findsOneWidget);
+    expect(service.orders, isEmpty);
+    expect(service.createOrderCalls, 1);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'uncertain order response retries with the same idempotency key',
+    (WidgetTester tester) async {
+      final service = FakeOrderService()
+        ..postCommitFailure = StateError('simulated lost response');
+      await _openCheckout(tester, orderService: service);
+      await tester.tap(find.text('Pick Up'));
+      await tester.pumpAndSettle();
+      await _scrollCurrentPageDown(tester);
+      await tester.tap(find.text('Place Order'));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text(
+          'The order could not be confirmed. Your cart is unchanged. '
+          'Check My Orders before retrying.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Cart (1)'), findsOneWidget);
+      expect(service.orders, hasLength(1));
+      expect(service.createOrderCalls, 1);
+
+      await tester.tap(find.text('Place Order'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Order placed'), findsOneWidget);
+      expect(service.createOrderCalls, 2);
+      expect(service.orders, hasLength(1));
+      expect(service.submittedOrderIds, hasLength(2));
+      expect(service.submittedOrderIds[1], service.submittedOrderIds[0]);
+      expect(find.text('Your cart is empty.'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('unavailable catalog product fails clearly and preserves cart', (
     WidgetTester tester,
@@ -714,9 +1286,14 @@ void main() {
       expect(find.text('Pending'), findsWidgets);
       await tester.tap(find.text('View details').first);
       await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('InstaPay QR'),
+        250,
+        scrollable: find.byType(Scrollable).last,
+      );
       expect(find.text('Order details'), findsOneWidget);
       expect(find.text('5-Gallon Purified Water'), findsOneWidget);
-      expect(find.text('Cash on Pickup'), findsOneWidget);
+      expect(find.text('InstaPay QR'), findsOneWidget);
       expect(find.text('Unpaid'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
@@ -738,7 +1315,9 @@ void main() {
     );
     expect(
       tester
-          .widget<TextField>(find.byKey(const ValueKey('profile-name-input')))
+          .widget<TextFormField>(
+            find.byKey(const ValueKey('profile-name-input')),
+          )
           .controller
           ?.text,
       'Alex Rivera',
@@ -751,6 +1330,24 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('profile-save-button')));
     await tester.pumpAndSettle();
     expect(find.text('Alex Rivera'), findsOneWidget);
+
+    await tester.tap(find.text('Delivery Address'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('profile-address-input')),
+      '  ',
+    );
+    await tester.tap(find.text('Save').last);
+    await tester.pumpAndSettle();
+    expect(find.text('This field is required.'), findsOneWidget);
+
+    await tester.enterText(
+      find.byKey(const ValueKey('profile-address-input')),
+      '48 Refill Street',
+    );
+    await tester.tap(find.text('Save').last);
+    await tester.pumpAndSettle();
+    expect(find.text('48 Refill Street'), findsOneWidget);
 
     await tester.tap(find.text('My Orders').last);
     await tester.pumpAndSettle();
@@ -830,6 +1427,58 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
     tester.platformDispatcher.clearTextScaleFactorTestValue();
+    await tester.binding.setSurfaceSize(null);
+  });
+
+  testWidgets('checkout fits target phone and tablet viewports', (
+    WidgetTester tester,
+  ) async {
+    const sizes = [
+      Size(360, 800),
+      Size(390, 844),
+      Size(412, 915),
+      Size(768, 1024),
+    ];
+    await tester.binding.setSurfaceSize(sizes.first);
+    await _openCheckout(tester);
+
+    for (final size in sizes) {
+      await tester.binding.setSurfaceSize(size);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull, reason: 'Viewport: $size');
+    }
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+    await tester.binding.setSurfaceSize(null);
+  });
+
+  testWidgets('administrator dashboard and management tabs fit target sizes', (
+    WidgetTester tester,
+  ) async {
+    const sizes = [
+      Size(360, 800),
+      Size(390, 844),
+      Size(412, 915),
+      Size(768, 1024),
+    ];
+    await tester.binding.setSurfaceSize(sizes.first);
+    await _openHome(tester, loginAsAdmin: true);
+
+    for (final size in sizes) {
+      await tester.binding.setSurfaceSize(size);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull, reason: 'Dashboard at $size');
+
+      for (final tab in ['Orders', 'Products', 'Dashboard']) {
+        await tester.tap(find.text(tab).last);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull, reason: '$tab at $size');
+      }
+    }
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
     await tester.binding.setSurfaceSize(null);
   });
 

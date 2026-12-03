@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:aquaqueu/features/orders/presentation/widgets/order_status_timeline.dart';
+import 'package:aquaqueu/customer/order_status_timeline.dart';
 import 'package:aquaqueu/models/order.dart';
 
 Order _order({required bool isDelivery, required OrderStatus status}) {
@@ -34,11 +34,17 @@ void main() {
                 status: OrderStatus.confirmed,
                 changedBy: 'admin-1',
                 changedAt: DateTime(2026, 11, 6, 9, 15),
+                previousStatus: OrderStatus.pending,
+                actionDescription:
+                    'Order status changed from Pending to Confirmed',
               ),
               OrderStatusHistoryEntry(
                 status: OrderStatus.preparing,
                 changedBy: 'admin-1',
                 changedAt: DateTime(2026, 11, 6, 9, 30),
+                previousStatus: OrderStatus.confirmed,
+                actionDescription:
+                    'Order status changed from Confirmed to Preparing',
               ),
             ],
           ),
@@ -49,6 +55,7 @@ void main() {
     expect(find.text('Out for Delivery'), findsNothing);
     expect(find.text('Preparing'), findsOneWidget);
     expect(find.textContaining('09:30'), findsOneWidget);
+    expect(find.text('Changed from Confirmed'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -71,7 +78,8 @@ void main() {
       ),
     );
 
-    expect(find.text('Out for Delivery'), findsOneWidget);
+    expect(find.text('On Delivery'), findsOneWidget);
+    expect(find.text('Out for Delivery'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 

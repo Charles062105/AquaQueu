@@ -1,7 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:aquaqueu/features/admin/models/admin_order.dart';
-import 'package:aquaqueu/features/admin/presentation/admin_provider.dart';
+import 'package:aquaqueu/admin/admin_order.dart';
+import 'package:aquaqueu/admin/admin_provider.dart';
 import 'package:aquaqueu/models/order.dart';
 
 AdminOrder _entry({

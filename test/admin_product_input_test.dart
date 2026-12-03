@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:aquaqueu/features/admin/models/admin_product_input.dart';
+import 'package:aquaqueu/admin/admin_product_input.dart';
 
 void main() {
   test(

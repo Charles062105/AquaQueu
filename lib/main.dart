@@ -1,10 +1,11 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
-import 'app/app.dart';
+import 'app.dart';
 import 'firebase_options.dart';
 import 'services/auth_service.dart';
 import 'services/firestore_admin_service.dart';
@@ -25,22 +26,46 @@ Future<void> main() async {
   if (useEmulators && !kDebugMode) {
     throw StateError('Firebase emulators may only be used in debug builds.');
   }
-  await Firebase.initializeApp(
-    options: useEmulators
-        ? _emulatorFirebaseOptions
-        : DefaultFirebaseOptions.currentPlatform,
-  );
+  final firebaseApp = await _initializeFirebase(useEmulators: useEmulators);
+  final auth = FirebaseAuth.instanceFor(app: firebaseApp);
+  final firestore = FirebaseFirestore.instanceFor(app: firebaseApp);
   if (useEmulators) {
-    await FirebaseAuth.instance.useAuthEmulator('10.0.2.2', 9099);
-    FirebaseFirestore.instance.useFirestoreEmulator('10.0.2.2', 8080);
+    await auth.useAuthEmulator('10.0.2.2', 9099);
+    firestore.useFirestoreEmulator('10.0.2.2', 8080);
   }
+  await FirebaseMessaging.instance.requestPermission(
+    alert: true,
+    badge: true,
+    sound: true,
+  );
+  final userService = FirestoreUserService(firestore: firestore);
   runApp(
     AquaQueueApp(
-      authService: FirebaseAuthService(),
-      userService: FirestoreUserService(),
-      productService: FirestoreProductService(),
-      orderService: FirestoreOrderService(),
-      adminService: FirestoreAdminService(),
+      authService: FirebaseAuthService(auth: auth, userService: userService),
+      userService: userService,
+      productService: FirestoreProductService(firestore: firestore),
+      orderService: FirestoreOrderService(firestore: firestore),
+      adminService: FirestoreAdminService(firestore: firestore),
     ),
   );
+}
+
+Future<FirebaseApp> _initializeFirebase({required bool useEmulators}) async {
+  final appName = useEmulators ? null : defaultFirebaseAppName;
+  final options = useEmulators
+      ? _emulatorFirebaseOptions
+      : DefaultFirebaseOptions.currentPlatform;
+
+  try {
+    return appName == null ? Firebase.app() : Firebase.app(appName);
+  } on FirebaseException catch (error) {
+    if (error.code != 'no-app') rethrow;
+  }
+
+  try {
+    return await Firebase.initializeApp(name: appName, options: options);
+  } on FirebaseException catch (error) {
+    if (error.code != 'duplicate-app') rethrow;
+    return appName == null ? Firebase.app() : Firebase.app(appName);
+  }
 }

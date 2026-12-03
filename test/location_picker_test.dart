@@ -1,10 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:latlong2/latlong.dart';
 
-import 'package:aquaqueu/features/customer/presentation/screens/location_picker_screen.dart';
+import 'package:aquaqueu/customer/location_picker_screen.dart';
 import 'package:aquaqueu/models/delivery_location.dart';
 import 'package:aquaqueu/services/device_location_service.dart';
+import 'package:aquaqueu/services/open_street_map_service.dart';
+import 'package:aquaqueu/widgets/order_location_map.dart';
 
 class _FakeDeviceLocationService implements DeviceLocationService {
   _FakeDeviceLocationService({this.failure});
@@ -36,9 +40,13 @@ Widget _testMap({
     child: Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text('Map center: ${initialCenter.latitude},${initialCenter.longitude}'),
+        Text(
+          'Map center: ${initialCenter.latitude},${initialCenter.longitude}',
+        ),
         if (selectedPoint != null)
-          Text('Selected pin: ${selectedPoint.latitude},${selectedPoint.longitude}'),
+          Text(
+            'Selected pin: ${selectedPoint.latitude},${selectedPoint.longitude}',
+          ),
         TextButton(
           onPressed: () => onSelect(const LatLng(6.9, 122.1)),
           child: const Text('Choose sample pin'),
@@ -96,6 +104,78 @@ void main() {
 
     expect(selected?.latitude, 6.9);
     expect(selected?.longitude, 122.1);
+  });
+
+  testWidgets('address search applies the resolved address and pin', (
+    tester,
+  ) async {
+    final mapService = OpenStreetMapService(
+      client: MockClient((request) async {
+        expect(request.url.queryParameters['q'], 'AquaQueue shop');
+        return http.Response(
+          '[{"display_name":"AquaQueue, Zamboanga City, Philippines",'
+          '"lat":"6.9","lon":"122.1"}]',
+          200,
+        );
+      }),
+    );
+    addTearDown(mapService.close);
+    DeliveryLocation? selected;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () async {
+                selected = await Navigator.of(context).push<DeliveryLocation>(
+                  MaterialPageRoute(
+                    builder: (_) => LocationPickerScreen(
+                      mapService: mapService,
+                      mapBuilder: _testMap,
+                    ),
+                  ),
+                );
+              },
+              child: const Text('Open location picker'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open location picker'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'AquaQueue shop');
+    await tester.tap(find.byTooltip('Find address'));
+    await tester.pumpAndSettle();
+
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller?.text,
+      'AquaQueue, Zamboanga City, Philippines',
+    );
+    expect(find.textContaining('Selected pin: 6.9,122.1'), findsOneWidget);
+    await tester.tap(find.text('Use pin'));
+    await tester.pumpAndSettle();
+    expect(selected?.latitude, 6.9);
+    expect(selected?.longitude, 122.1);
+  });
+
+  testWidgets('order location map handles invalid coordinates gracefully', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: OrderLocationMap(
+            location: const DeliveryLocation(latitude: 200, longitude: 300),
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('Map preview unavailable'), findsOneWidget);
+    expect(find.text('Location unavailable'), findsOneWidget);
+    expect(find.text('Open in Maps'), findsNothing);
   });
 
   testWidgets('denied location permission gives a manual pin fallback', (

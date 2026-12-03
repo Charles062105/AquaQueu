@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 
-import '../models/app_user.dart';
+import 'package:aquaqueu/models/app_user.dart';
+import 'package:aquaqueu/repositories/customer_profile_repository.dart';
 
 class UserServiceFailure implements Exception {
   const UserServiceFailure(this.message);
@@ -11,8 +14,22 @@ class UserServiceFailure implements Exception {
   String toString() => message;
 }
 
+class UserProfileMissingFailure extends UserServiceFailure {
+  const UserProfileMissingFailure(super.message);
+}
+
 abstract interface class UserService {
   Future<AppUser> getProfile(String uid);
+
+  Stream<AppUser> watchProfile(String uid);
+
+  Future<void> createCustomerProfile({
+    required String uid,
+    required String email,
+    required String fullName,
+    required String phoneNumber,
+    required String address,
+  });
 
   Future<void> updateProfile({
     required String uid,
@@ -23,32 +40,52 @@ abstract interface class UserService {
 }
 
 class FirestoreUserService implements UserService {
-  FirestoreUserService({FirebaseFirestore? firestore})
-    : _firestore = firestore ?? FirebaseFirestore.instance;
+  FirestoreUserService({
+    FirebaseFirestore? firestore,
+    CustomerProfileRepository? repository,
+  }) : _repository =
+           repository ??
+           FirestoreCustomerProfileRepository(firestore: firestore);
 
-  final FirebaseFirestore _firestore;
+  final CustomerProfileRepository _repository;
 
   @override
   Future<AppUser> getProfile(String uid) async {
     try {
-      final snapshot = await _firestore.collection('users').doc(uid).get();
-      final data = snapshot.data();
-      if (!snapshot.exists || data == null) {
-        throw const UserServiceFailure(
-          'Your customer profile could not be found.',
-        );
-      }
-      return AppUser(
+      return await _repository.getProfile(uid);
+    } on CustomerProfileRepositoryFailure catch (error) {
+      if (error.isMissing) throw UserProfileMissingFailure(error.message);
+      throw UserServiceFailure(error.message);
+    }
+  }
+
+  @override
+  Stream<AppUser> watchProfile(String uid) async* {
+    try {
+      yield* _repository.watchProfile(uid);
+    } on CustomerProfileRepositoryFailure catch (error) {
+      if (error.isMissing) throw UserProfileMissingFailure(error.message);
+      throw UserServiceFailure(error.message);
+    }
+  }
+
+  @override
+  Future<void> createCustomerProfile({
+    required String uid,
+    required String email,
+    required String fullName,
+    required String phoneNumber,
+    required String address,
+  }) async {
+    try {
+      await _repository.createCustomerProfile(
         uid: uid,
-        fullName: _requiredString(data, 'fullName'),
-        email: _requiredString(data, 'email'),
-        phoneNumber: _requiredString(data, 'phoneNumber'),
-        address: _requiredString(data, 'address'),
-        role: data['role'] == 'admin' ? 'admin' : 'customer',
+        email: email,
+        fullName: fullName,
+        phoneNumber: phoneNumber,
+        address: address,
       );
-    } on FirebaseException catch (error) {
-      throw UserServiceFailure(_friendlyFirestoreMessage(error.code));
-    } on FormatException catch (error) {
+    } on CustomerProfileRepositoryFailure catch (error) {
       throw UserServiceFailure(error.message);
     }
   }
@@ -61,28 +98,14 @@ class FirestoreUserService implements UserService {
     required String address,
   }) async {
     try {
-      await _firestore.collection('users').doc(uid).update({
-        'fullName': fullName.trim(),
-        'phoneNumber': phoneNumber.trim(),
-        'address': address.trim(),
-      });
-    } on FirebaseException catch (error) {
-      throw UserServiceFailure(_friendlyFirestoreMessage(error.code));
+      await _repository.updateProfile(
+        uid: uid,
+        fullName: fullName,
+        phoneNumber: phoneNumber,
+        address: address,
+      );
+    } on CustomerProfileRepositoryFailure catch (error) {
+      throw UserServiceFailure(error.message);
     }
   }
-
-  static String _requiredString(Map<String, dynamic> data, String field) {
-    final value = data[field];
-    if (value is String) return value;
-    throw FormatException('The customer profile is missing $field.');
-  }
-
-  static String _friendlyFirestoreMessage(String code) => switch (code) {
-    'permission-denied' =>
-      'You do not have permission to access this customer profile.',
-    'unavailable' =>
-      'The profile service is temporarily unavailable. Try again shortly.',
-    'not-found' => 'Your customer profile could not be found.',
-    _ => 'The customer profile could not be loaded or saved.',
-  };
 }

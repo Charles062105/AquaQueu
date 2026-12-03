@@ -53,6 +53,17 @@ export async function authRequest(method, email, password) {
   });
 }
 
+export async function passwordResetRequest(email) {
+  return fetch(
+    `${authBaseUrl}/accounts:sendOobCode?key=fake-api-key`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ requestType: 'PASSWORD_RESET', email }),
+    },
+  );
+}
+
 export async function ensureAuthUser(email) {
   let response = await authRequest('signup', email, emulatorOnlyPassword);
   if (!response.ok) {
